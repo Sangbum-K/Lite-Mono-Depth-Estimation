@@ -74,6 +74,33 @@ class LiteMonoOptions:
                                  help="local: edge-aware smoothness weight is exp(-gain * |grad I|); "
                                       "1.0 = original Monodepth2/Lite-Mono, > 1 relaxes smoothness faster at image edges",
                                  default=1.0)
+        # local: Depth Pro 2 teacher distillation (pseudo-labels from analysis/make_teacher_labels.py)
+        self.parser.add_argument("--distill_path",
+                                 type=str,
+                                 help="local: teacher label folder (inv_depth.f16.npy + meta.json) for the train split",
+                                 default="")
+        self.parser.add_argument("--distill_weight",
+                                 type=float,
+                                 help="local: weight of the teacher loss; 0 = off (original training)",
+                                 default=0.0)
+        self.parser.add_argument("--distill_region",
+                                 type=str,
+                                 help="local: where the teacher loss applies: all pixels, a band around teacher "
+                                      "depth edges, or the edge band of another image in the batch (control)",
+                                 choices=["all", "edge", "shuffle"],
+                                 default="edge")
+        self.parser.add_argument("--distill_band",
+                                 type=int,
+                                 help="local: half width (px at 640x192) of the band around teacher depth edges",
+                                 default=4)
+        self.parser.add_argument("--distill_edge_ratio",
+                                 type=float,
+                                 help="local: teacher depth edge = max/min inverse depth in a 3x3 window above this",
+                                 default=1.25)
+        self.parser.add_argument("--distill_grad_weight",
+                                 type=float,
+                                 help="local: weight of the gradient-matching term relative to the SSI term",
+                                 default=1.0)
         self.parser.add_argument("--drop_path",
                                  type=float,
                                  help="drop path rate",

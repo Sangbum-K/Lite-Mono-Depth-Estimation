@@ -165,9 +165,24 @@ class Trainer:
         num_train_samples = len(train_filenames)
         self.num_total_steps = num_train_samples // self.opt.batch_size * self.opt.num_epochs
 
+        # local: Depth Pro 2 teacher labels (train split only), checked against the split file
+        teacher_path = None
+        if self.opt.distill_weight > 0:
+            assert self.opt.distill_path, "--distill_weight > 0 needs --distill_path"
+            import hashlib
+            meta = json.load(open(os.path.join(self.opt.distill_path, "meta.json")))
+            split_sha = hashlib.sha256(open(fpath.format("train"), "rb").read()).hexdigest()
+            assert meta["split_sha256"] == split_sha, "teacher labels were made for a different train split"
+            assert meta.get("complete", False), "teacher labels are incomplete"
+            assert meta["shape"] == [len(train_filenames), self.opt.height, self.opt.width], meta["shape"]
+            teacher_path = os.path.join(self.opt.distill_path, "inv_depth.f16.npy")
+            print("Distillation: teacher {} ({}), weight {}, region {}, band {}, edge ratio {}, grad weight {}".format(
+                meta["teacher"], self.opt.distill_path, self.opt.distill_weight, self.opt.distill_region,
+                self.opt.distill_band, self.opt.distill_edge_ratio, self.opt.distill_grad_weight))
+
         train_dataset = self.dataset(
             self.opt.data_path, train_filenames, self.opt.height, self.opt.width,
-            self.opt.frame_ids, 4, is_train=True, img_ext=img_ext)
+            self.opt.frame_ids, 4, is_train=True, img_ext=img_ext, teacher_path=teacher_path)
         self.train_loader = DataLoader(
             train_dataset, self.opt.batch_size, True,
             num_workers=self.opt.num_workers, pin_memory=True, drop_last=True)
@@ -465,6 +480,20 @@ class Trainer:
         losses = {}
         total_loss = 0
 
+        # local: teacher distillation (train batches only; val batches carry no teacher label)
+        distill = self.opt.distill_weight > 0 and "teacher_disp" in inputs
+        if distill:
+            # clamp to the student's depth range (inverse of max_depth) so sky / far points are finite and comparable
+            teacher = inputs["teacher_disp"].clamp(min=1.0 / self.opt.max_depth)
+            if self.opt.distill_region == "all":
+                distill_mask = torch.ones_like(teacher)
+            else:
+                distill_mask = teacher_edge_band(teacher, self.opt.distill_edge_ratio, self.opt.distill_band)
+                if self.opt.distill_region == "shuffle":
+                    # control: same band shape and area, but taken from another image of the batch
+                    distill_mask = distill_mask.roll(1, dims=0)
+            losses["distill/mask_frac"] = distill_mask.mean()
+
         for scale in self.opt.scales:
             loss = 0
             reprojection_losses = []
@@ -543,6 +572,16 @@ class Trainer:
             smooth_loss = get_smooth_loss(norm_disp, color, self.opt.smooth_edge_gain)
 
             loss += self.opt.disparity_smoothness * smooth_loss / (2 ** scale)
+
+            if distill:
+                # local: compare at the training resolution, like the photometric loss (v1_multiscale off)
+                disp_full = F.interpolate(disp, [self.opt.height, self.opt.width],
+                                          mode="bilinear", align_corners=False)
+                d_loss = distill_loss(disp_full, teacher, distill_mask, self.opt.distill_grad_weight)
+                loss += self.opt.distill_weight * d_loss
+                losses["distill/{}".format(scale)] = d_loss
+                losses["photo/{}".format(scale)] = to_optimise.mean()
+
             total_loss += loss
             losses["loss/{}".format(scale)] = loss
 

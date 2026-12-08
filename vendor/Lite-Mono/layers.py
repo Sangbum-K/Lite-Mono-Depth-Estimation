@@ -245,6 +245,45 @@ def get_smooth_loss(disp, img, edge_gain=1.0):
     return grad_disp_x.mean() + grad_disp_y.mean()
 
 
+def ssi_normalize(d, eps=1e-6):
+    """local: per-image scale/shift-invariant normalisation (MiDaS): (d - median) / mean|d - median|.
+    d: B x 1 x H x W. Computed over the whole image."""
+    f = d.flatten(1)
+    med = f.median(1, keepdim=True).values
+    s = (f - med).abs().mean(1, keepdim=True)
+    return ((f - med) / (s + eps)).view_as(d)
+
+
+def teacher_edge_band(t, ratio=1.25, band=4):
+    """local: 1 within `band` px of a teacher depth edge, else 0.
+    Edge = max/min of the teacher inverse depth in a 3x3 window above `ratio` (same 1.25 ratio as the
+    LiDAR edge definition of the failure analysis). t: B x 1 x H x W, strictly positive."""
+    mx = F.max_pool2d(t, 3, 1, 1)
+    mn = -F.max_pool2d(-t, 3, 1, 1)
+    edge = (mx > ratio * mn).float()
+    if band > 0:
+        edge = F.max_pool2d(edge, 2 * band + 1, 1, band)
+    return edge
+
+
+def distill_loss(disp, teacher, mask, grad_weight=1.0, grad_scales=4):
+    """local: teacher loss = SSI L1 + multi-scale gradient matching (Depth Pro 2's L_ssi / L_mge style),
+    both on scale/shift-normalised inverse depth and averaged only over `mask`.
+    disp: student sigmoid disparity (affine in the scaled disparity, so the normalisation is identical)."""
+    r = ssi_normalize(disp) - ssi_normalize(teacher)
+    loss = (r.abs() * mask).sum() / mask.sum().clamp(min=1.0)
+    if grad_weight > 0:
+        for k in range(grad_scales):
+            step = 2 ** k
+            rk, mk = r[:, :, ::step, ::step], mask[:, :, ::step, ::step]
+            mx = mk[:, :, :, 1:] * mk[:, :, :, :-1]
+            my = mk[:, :, 1:, :] * mk[:, :, :-1, :]
+            gx = (rk[:, :, :, 1:] - rk[:, :, :, :-1]).abs() * mx
+            gy = (rk[:, :, 1:, :] - rk[:, :, :-1, :]).abs() * my
+            loss = loss + grad_weight * (gx.sum() + gy.sum()) / (mx.sum() + my.sum()).clamp(min=1.0)
+    return loss
+
+
 class SSIM(nn.Module):
     """Layer to compute the SSIM loss between a pair of images
     """

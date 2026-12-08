@@ -1,8 +1,23 @@
 diff --git a/datasets/mono_dataset.py b/datasets/mono_dataset.py
-index 7dcd36a..c5263a6 100644
+index 7dcd36a..6d43d6f 100644
 --- a/datasets/mono_dataset.py
 +++ b/datasets/mono_dataset.py
-@@ -46,7 +46,7 @@ class MonoDataset(data.Dataset):
+@@ -38,15 +38,21 @@ class MonoDataset(data.Dataset):
+                  frame_idxs,
+                  num_scales,
+                  is_train=False,
+-                 img_ext='.jpg'):
++                 img_ext='.jpg',
++                 teacher_path=None):
+         super(MonoDataset, self).__init__()
+ 
++        # local: Depth Pro 2 teacher labels (.npy memmap, row = index into filenames); opened lazily
++        # in each worker. None = original behaviour.
++        self.teacher_path = teacher_path
++        self._teacher = None
++
+         self.data_path = data_path
+         self.filenames = filenames
          self.height = height
          self.width = width
          self.num_scales = num_scales
@@ -11,6 +26,22 @@ index 7dcd36a..c5263a6 100644
  
          self.frame_idxs = frame_idxs
  
+@@ -183,6 +189,15 @@ class MonoDataset(data.Dataset):
+             inputs["depth_gt"] = np.expand_dims(depth_gt, 0)
+             inputs["depth_gt"] = torch.from_numpy(inputs["depth_gt"].astype(np.float32))
+ 
++        if self.teacher_path:
++            # local: teacher inverse depth for frame 0, flipped with the same do_flip as the RGB
++            if self._teacher is None:
++                self._teacher = np.load(self.teacher_path, mmap_mode="r")
++            t = np.asarray(self._teacher[index], dtype=np.float32)
++            if do_flip:
++                t = t[:, ::-1]
++            inputs["teacher_disp"] = torch.from_numpy(np.ascontiguousarray(t))[None]
++
+         if "s" in self.frame_idxs:
+             stereo_T = np.eye(4, dtype=np.float32)
+             baseline_sign = -1 if do_flip else 1
 diff --git a/evaluate_depth.py b/evaluate_depth.py
 index f6f00c9..090c6cd 100644
 --- a/evaluate_depth.py
@@ -55,7 +86,7 @@ index 85c5d7e..b2cdc90 100644
      # find the duplicate points and choose the closest depth
      inds = sub2ind(depth.shape, velo_pts_im[:, 1], velo_pts_im[:, 0])
 diff --git a/layers.py b/layers.py
-index 975c578..c86b20d 100644
+index 975c578..18287fd 100644
 --- a/layers.py
 +++ b/layers.py
 @@ -228,9 +228,10 @@ def upsample(x, scale_factor=2, mode="bilinear"):
@@ -70,7 +101,7 @@ index 975c578..c86b20d 100644
      """
      grad_disp_x = torch.abs(disp[:, :, :, :-1] - disp[:, :, :, 1:])
      grad_disp_y = torch.abs(disp[:, :, :-1, :] - disp[:, :, 1:, :])
-@@ -238,8 +239,8 @@ def get_smooth_loss(disp, img):
+@@ -238,12 +239,51 @@ def get_smooth_loss(disp, img):
      grad_img_x = torch.mean(torch.abs(img[:, :, :, :-1] - img[:, :, :, 1:]), 1, keepdim=True)
      grad_img_y = torch.mean(torch.abs(img[:, :, :-1, :] - img[:, :, 1:, :]), 1, keepdim=True)
  
@@ -81,6 +112,49 @@ index 975c578..c86b20d 100644
  
      return grad_disp_x.mean() + grad_disp_y.mean()
  
+ 
++def ssi_normalize(d, eps=1e-6):
++    """local: per-image scale/shift-invariant normalisation (MiDaS): (d - median) / mean|d - median|.
++    d: B x 1 x H x W. Computed over the whole image."""
++    f = d.flatten(1)
++    med = f.median(1, keepdim=True).values
++    s = (f - med).abs().mean(1, keepdim=True)
++    return ((f - med) / (s + eps)).view_as(d)
++
++
++def teacher_edge_band(t, ratio=1.25, band=4):
++    """local: 1 within `band` px of a teacher depth edge, else 0.
++    Edge = max/min of the teacher inverse depth in a 3x3 window above `ratio` (same 1.25 ratio as the
++    LiDAR edge definition of the failure analysis). t: B x 1 x H x W, strictly positive."""
++    mx = F.max_pool2d(t, 3, 1, 1)
++    mn = -F.max_pool2d(-t, 3, 1, 1)
++    edge = (mx > ratio * mn).float()
++    if band > 0:
++        edge = F.max_pool2d(edge, 2 * band + 1, 1, band)
++    return edge
++
++
++def distill_loss(disp, teacher, mask, grad_weight=1.0, grad_scales=4):
++    """local: teacher loss = SSI L1 + multi-scale gradient matching (Depth Pro 2's L_ssi / L_mge style),
++    both on scale/shift-normalised inverse depth and averaged only over `mask`.
++    disp: student sigmoid disparity (affine in the scaled disparity, so the normalisation is identical)."""
++    r = ssi_normalize(disp) - ssi_normalize(teacher)
++    loss = (r.abs() * mask).sum() / mask.sum().clamp(min=1.0)
++    if grad_weight > 0:
++        for k in range(grad_scales):
++            step = 2 ** k
++            rk, mk = r[:, :, ::step, ::step], mask[:, :, ::step, ::step]
++            mx = mk[:, :, :, 1:] * mk[:, :, :, :-1]
++            my = mk[:, :, 1:, :] * mk[:, :, :-1, :]
++            gx = (rk[:, :, :, 1:] - rk[:, :, :, :-1]).abs() * mx
++            gy = (rk[:, :, 1:, :] - rk[:, :, :-1, :]).abs() * my
++            loss = loss + grad_weight * (gx.sum() + gy.sum()) / (mx.sum() + my.sum()).clamp(min=1.0)
++    return loss
++
++
+ class SSIM(nn.Module):
+     """Layer to compute the SSIM loss between a pair of images
+     """
 diff --git a/networks/__init__.py b/networks/__init__.py
 index 98f5382..5a0937f 100644
 --- a/networks/__init__.py
@@ -330,10 +404,10 @@ index 387efd4..3daa131 100644
          if num_layers > 34:
              self.num_ch_enc[1:] *= 4
 diff --git a/options.py b/options.py
-index 19de983..404ac0b 100644
+index 19de983..6dec17c 100644
 --- a/options.py
 +++ b/options.py
-@@ -39,6 +39,41 @@ class LiteMonoOptions:
+@@ -39,6 +39,68 @@ class LiteMonoOptions:
                                   type=float,
                                   help="weight decay in AdamW",
                                   default=1e-2)
@@ -372,11 +446,38 @@ index 19de983..404ac0b 100644
 +                                 help="local: edge-aware smoothness weight is exp(-gain * |grad I|); "
 +                                      "1.0 = original Monodepth2/Lite-Mono, > 1 relaxes smoothness faster at image edges",
 +                                 default=1.0)
++        # local: Depth Pro 2 teacher distillation (pseudo-labels from analysis/make_teacher_labels.py)
++        self.parser.add_argument("--distill_path",
++                                 type=str,
++                                 help="local: teacher label folder (inv_depth.f16.npy + meta.json) for the train split",
++                                 default="")
++        self.parser.add_argument("--distill_weight",
++                                 type=float,
++                                 help="local: weight of the teacher loss; 0 = off (original training)",
++                                 default=0.0)
++        self.parser.add_argument("--distill_region",
++                                 type=str,
++                                 help="local: where the teacher loss applies: all pixels, a band around teacher "
++                                      "depth edges, or the edge band of another image in the batch (control)",
++                                 choices=["all", "edge", "shuffle"],
++                                 default="edge")
++        self.parser.add_argument("--distill_band",
++                                 type=int,
++                                 help="local: half width (px at 640x192) of the band around teacher depth edges",
++                                 default=4)
++        self.parser.add_argument("--distill_edge_ratio",
++                                 type=float,
++                                 help="local: teacher depth edge = max/min inverse depth in a 3x3 window above this",
++                                 default=1.25)
++        self.parser.add_argument("--distill_grad_weight",
++                                 type=float,
++                                 help="local: weight of the gradient-matching term relative to the SSI term",
++                                 default=1.0)
          self.parser.add_argument("--drop_path",
                                   type=float,
                                   help="drop path rate",
 diff --git a/trainer.py b/trainer.py
-index 70eda1e..e8897b2 100644
+index 70eda1e..25c824c 100644
 --- a/trainer.py
 +++ b/trainer.py
 @@ -57,13 +57,24 @@ class Trainer:
@@ -407,7 +508,32 @@ index 70eda1e..e8897b2 100644
          self.models["depth"].to(self.device)
          self.parameters_to_train += list(self.models["depth"].parameters())
  
-@@ -163,9 +174,13 @@ class Trainer:
+@@ -154,18 +165,37 @@ class Trainer:
+         num_train_samples = len(train_filenames)
+         self.num_total_steps = num_train_samples // self.opt.batch_size * self.opt.num_epochs
+ 
++        # local: Depth Pro 2 teacher labels (train split only), checked against the split file
++        teacher_path = None
++        if self.opt.distill_weight > 0:
++            assert self.opt.distill_path, "--distill_weight > 0 needs --distill_path"
++            import hashlib
++            meta = json.load(open(os.path.join(self.opt.distill_path, "meta.json")))
++            split_sha = hashlib.sha256(open(fpath.format("train"), "rb").read()).hexdigest()
++            assert meta["split_sha256"] == split_sha, "teacher labels were made for a different train split"
++            assert meta.get("complete", False), "teacher labels are incomplete"
++            assert meta["shape"] == [len(train_filenames), self.opt.height, self.opt.width], meta["shape"]
++            teacher_path = os.path.join(self.opt.distill_path, "inv_depth.f16.npy")
++            print("Distillation: teacher {} ({}), weight {}, region {}, band {}, edge ratio {}, grad weight {}".format(
++                meta["teacher"], self.opt.distill_path, self.opt.distill_weight, self.opt.distill_region,
++                self.opt.distill_band, self.opt.distill_edge_ratio, self.opt.distill_grad_weight))
++
+         train_dataset = self.dataset(
+             self.opt.data_path, train_filenames, self.opt.height, self.opt.width,
+-            self.opt.frame_ids, 4, is_train=True, img_ext=img_ext)
++            self.opt.frame_ids, 4, is_train=True, img_ext=img_ext, teacher_path=teacher_path)
+         self.train_loader = DataLoader(
+             train_dataset, self.opt.batch_size, True,
+             num_workers=self.opt.num_workers, pin_memory=True, drop_last=True)
          val_dataset = self.dataset(
              self.opt.data_path, val_filenames, self.opt.height, self.opt.width,
              self.opt.frame_ids, 4, is_train=False, img_ext=img_ext)
@@ -422,7 +548,7 @@ index 70eda1e..e8897b2 100644
          self.val_iter = iter(self.val_loader)
  
          self.writers = {}
-@@ -361,10 +376,10 @@ class Trainer:
+@@ -361,10 +391,10 @@ class Trainer:
          """
          self.set_eval()
          try:
@@ -435,7 +561,28 @@ index 70eda1e..e8897b2 100644
  
          with torch.no_grad():
              outputs, losses = self.process_batch(inputs)
-@@ -525,7 +540,7 @@ class Trainer:
+@@ -450,6 +480,20 @@ class Trainer:
+         losses = {}
+         total_loss = 0
+ 
++        # local: teacher distillation (train batches only; val batches carry no teacher label)
++        distill = self.opt.distill_weight > 0 and "teacher_disp" in inputs
++        if distill:
++            # clamp to the student's depth range (inverse of max_depth) so sky / far points are finite and comparable
++            teacher = inputs["teacher_disp"].clamp(min=1.0 / self.opt.max_depth)
++            if self.opt.distill_region == "all":
++                distill_mask = torch.ones_like(teacher)
++            else:
++                distill_mask = teacher_edge_band(teacher, self.opt.distill_edge_ratio, self.opt.distill_band)
++                if self.opt.distill_region == "shuffle":
++                    # control: same band shape and area, but taken from another image of the batch
++                    distill_mask = distill_mask.roll(1, dims=0)
++            losses["distill/mask_frac"] = distill_mask.mean()
++
+         for scale in self.opt.scales:
+             loss = 0
+             reprojection_losses = []
+@@ -525,9 +569,19 @@ class Trainer:
  
              mean_disp = disp.mean(2, True).mean(3, True)
              norm_disp = disp / (mean_disp + 1e-7)
@@ -443,8 +590,20 @@ index 70eda1e..e8897b2 100644
 +            smooth_loss = get_smooth_loss(norm_disp, color, self.opt.smooth_edge_gain)
  
              loss += self.opt.disparity_smoothness * smooth_loss / (2 ** scale)
++
++            if distill:
++                # local: compare at the training resolution, like the photometric loss (v1_multiscale off)
++                disp_full = F.interpolate(disp, [self.opt.height, self.opt.width],
++                                          mode="bilinear", align_corners=False)
++                d_loss = distill_loss(disp_full, teacher, distill_mask, self.opt.distill_grad_weight)
++                loss += self.opt.distill_weight * d_loss
++                losses["distill/{}".format(scale)] = d_loss
++                losses["photo/{}".format(scale)] = to_optimise.mean()
++
              total_loss += loss
-@@ -657,11 +672,19 @@ class Trainer:
+             losses["loss/{}".format(scale)] = loss
+ 
+@@ -657,11 +711,19 @@ class Trainer:
          self.opt.mypretrain = os.path.expanduser(self.opt.mypretrain)
          path = self.opt.mypretrain
          model_dict = self.models["encoder"].state_dict()

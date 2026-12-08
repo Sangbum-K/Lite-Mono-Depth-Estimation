@@ -38,8 +38,14 @@ class MonoDataset(data.Dataset):
                  frame_idxs,
                  num_scales,
                  is_train=False,
-                 img_ext='.jpg'):
+                 img_ext='.jpg',
+                 teacher_path=None):
         super(MonoDataset, self).__init__()
+
+        # local: Depth Pro 2 teacher labels (.npy memmap, row = index into filenames); opened lazily
+        # in each worker. None = original behaviour.
+        self.teacher_path = teacher_path
+        self._teacher = None
 
         self.data_path = data_path
         self.filenames = filenames
@@ -182,6 +188,15 @@ class MonoDataset(data.Dataset):
             depth_gt = self.get_depth(folder, frame_index, side, do_flip)
             inputs["depth_gt"] = np.expand_dims(depth_gt, 0)
             inputs["depth_gt"] = torch.from_numpy(inputs["depth_gt"].astype(np.float32))
+
+        if self.teacher_path:
+            # local: teacher inverse depth for frame 0, flipped with the same do_flip as the RGB
+            if self._teacher is None:
+                self._teacher = np.load(self.teacher_path, mmap_mode="r")
+            t = np.asarray(self._teacher[index], dtype=np.float32)
+            if do_flip:
+                t = t[:, ::-1]
+            inputs["teacher_disp"] = torch.from_numpy(np.ascontiguousarray(t))[None]
 
         if "s" in self.frame_idxs:
             stereo_T = np.eye(4, dtype=np.float32)

@@ -22,8 +22,20 @@ PILOTS = [("B", "20261127_smooth1e-4_e5", "smoothness 1e-4"),
           ("C", "20261127_smoothgain10_e5", "edge gain 10"),
           ("A", "20261127_hires_decoder_e5", "skip48+deconv"),
           ("Base", "20261128_baseline_rerun_e5", "baseline 재학습"),
-          ("E", "20261128_dpt24_e5", "DPT decoder dim 24")]
-EPOCHS = 5
+          ("E", "20261128_dpt24_e5", "DPT decoder dim 24"),
+          ("Dedge", "20261130_dedge_h_e5", "DP2-H 증류, 경계 띠"),
+          ("Dall", "20261130_dall_h_e5", "DP2-H 증류, 전체"),
+          ("Dshuf", "20261130_dshuf_h_e5", "DP2-H 증류, 다른 영상 띠(대조)"),
+          ("DedgeS", "20261130_dedge_s_e5", "DP2-S 증류, 경계 띠"),
+          ("EDedge", "20261130_e24_dedge_h_e5", "E + DP2-H 경계 띠"),
+          ("Dedge2", "20261201_dedge_h_e5_r2", "Dedge 2회째"),
+          ("Dshuf2", "20261201_dshuf_h_e5_r2", "Dshuf 2회째"),
+          ("FS1", "20261201_dedge_s_e30_r1", "30ep DP2-S 경계 띠 1", 30),
+          ("FBase", "20261201_baseline_e30_r2", "30ep baseline 2회째", 30),
+          ("FS2", "20261201_dedge_s_e30_r2", "30ep DP2-S 경계 띠 2", 30),
+          ("FShufS", "20261202_dshuf_s_e30_r1", "30ep DP2-S 다른 영상 띠(대조)", 30),
+          ("Dself", "20261207_dself_e5", "self-teacher(baseline ep30) 경계 띠 (E16 대조)"),
+          ("FSelf", "20261207_dself_e30_r1", "30ep self-teacher 경계 띠 (E16 대조)", 30)]  # optional 4th item: epochs
 BATCHES = 39810 // 12  # Eigen-Zhou train / batch 12
 LINE = re.compile(r"epoch\s+(\d+) \|.*batch\s+(\d+) \| examples/s:\s*([\d.]+) \| loss: ([\d.]+) \| "
                   r"time elapsed: (\S+) \| time left: (\S+)")
@@ -65,7 +77,7 @@ def result(ana):
         e = list(csv.DictReader(open(os.path.join(ana, "edges", "edges.csv"))))
         bleed = sum(1 for r in e if r["status"] == "located" and r["offset_px"] not in ("", "nan")
                     and float(r["offset_px"]) > 4) / len(e)
-        return "AbsRel {:.3f}, 배경 쪽 번짐 {:.1%}  (baseline ep5: 0.118, 28.7%)".format(absrel, bleed)
+        return "AbsRel {:.3f}, 배경 쪽 번짐 {:.1%}  (baseline ep5: 0.118, 28.7% / ep30: 0.107, 27.7%)".format(absrel, bleed)
     except Exception:
         return ""
 
@@ -74,7 +86,8 @@ def status():
     alive = running("bash .*run_pilots.sh")
     out = ["=== 예비실험 진행 상황  {}  (run_pilots.sh {})".format(
         time.strftime("%m-%d %H:%M:%S"), "실행 중" if alive else "꺼짐")]
-    for key, run, desc in PILOTS:
+    for key, run, desc, *ep in PILOTS:
+        EPOCHS = ep[0] if ep else 5
         d = os.path.join(OUT, run)
         w = os.path.join(d, "models", "weights_{}".format(EPOCHS - 1), "depth.pth")
         ana = os.path.join(d, "analysis", "weights_{}".format(EPOCHS - 1))
