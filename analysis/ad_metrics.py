@@ -37,6 +37,11 @@ RUNS = [("Baseline ep5", "20261109_baseline_unseeded", "weights_4"),
         ("A-lite", "20261127_hires_lite_e5", "weights_4"),
         ("A", "20261127_hires_decoder_e5", "weights_4"),
         ("E DPT 24", "20261128_dpt24_e5", "weights_4"),
+        ("D-edge H", "20261130_dedge_h_e5", "weights_4"),
+        ("D-all H", "20261130_dall_h_e5", "weights_4"),
+        ("D-shuffle H", "20261130_dshuf_h_e5", "weights_4"),
+        ("D-edge S", "20261130_dedge_s_e5", "weights_4"),
+        ("E + D-edge H", "20261130_e24_dedge_h_e5", "weights_4"),
         ("(ref) Baseline ep30", "20261109_baseline_unseeded", "weights_29")]
 BINS = [(0, 10), (10, 20)]
 T = 1.25
@@ -100,6 +105,8 @@ def main():
     gts = np.load(os.path.join(B.LITEMONO, "splits", "eigen", "gt_depths.npz"),
                   fix_imports=True, encoding="latin1", allow_pickle=True)["data"]
     res = {}
+    # runs not trained / analysed yet are left out (2026-11-30, distillation runs added before training)
+    RUNS[:] = [r for r in RUNS if os.path.exists(os.path.join(OUT, r[1], "analysis", r[2], "edges", "edges.csv"))]
     for label, run, w in RUNS:
         ana = os.path.join(OUT, run, "analysis", w)
         disps = np.load(os.path.join(ana, "disps_eigen.npy"))

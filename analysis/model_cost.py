@@ -11,6 +11,10 @@ The GPU is the training desktop GPU, not an in-vehicle computer: compare variant
 baseline, absolute numbers do not transfer to embedded hardware.
 Output: outputs/model_cost.md
 Usage: .venv/bin/python analysis/model_cost.py   (nothing else should run on the GPU)
+       .venv/bin/python analysis/model_cost.py --sizes   (baseline vs the paper's larger Lite-Mono-8M encoder,
+       same decoder, measured in one run -> outputs/model_cost_sizes.md; used by the final report 7.5)
+       .venv/bin/python analysis/model_cost.py --sizes   (baseline vs the paper's larger Lite-Mono-8M encoder,
+       same decoder; measured in one run -> outputs/model_cost_sizes.md; used by the final report 7.5)
 """
 import os
 import sys
@@ -29,14 +33,14 @@ DPT = [(64, 32), (32, 16), (24, 16), (16, 16)]  # (dpt_dim, dpt_head_ch); (64, 3
 WARM, N_GPU, N_CPU, CPU_THREADS = 50, 500, 50, 4
 
 
-def build(stem, make_dec):
+def build(stem, make_dec, model="lite-mono"):
     torch.manual_seed(0)
-    enc = networks.LiteMono(model="lite-mono", height=H, width=W, return_stem=stem).eval()
+    enc = networks.LiteMono(model=model, height=H, width=W, return_stem=stem).eval()
     return enc, make_dec(enc).eval()
 
 
-def macs_params(stem, make_dec):
-    enc, dec = build(stem, make_dec)
+def macs_params(stem, make_dec, model="lite-mono"):
+    enc, dec = build(stem, make_dec, model)
     x = torch.randn(1, 3, H, W)
     with torch.no_grad():
         f = enc(x)
@@ -47,8 +51,8 @@ def macs_params(stem, make_dec):
     return me + md, sum(p.numel() for m in (enc, dec) for p in m.parameters())
 
 
-def time_gpu(stem, make_dec, bs=1):
-    enc, dec = build(stem, make_dec)
+def time_gpu(stem, make_dec, bs=1, model="lite-mono"):
+    enc, dec = build(stem, make_dec, model)
     enc, dec = enc.cuda(), dec.cuda()
     x = torch.randn(bs, 3, H, W, device="cuda")
     ts = []
@@ -64,8 +68,8 @@ def time_gpu(stem, make_dec, bs=1):
     return float(np.median(ts)), float(np.percentile(ts, 90))
 
 
-def time_cpu(stem, make_dec):
-    enc, dec = build(stem, make_dec)
+def time_cpu(stem, make_dec, model="lite-mono"):
+    enc, dec = build(stem, make_dec, model)
     x = torch.randn(1, 3, H, W)
     ts = []
     with torch.no_grad():
@@ -80,19 +84,29 @@ def time_cpu(stem, make_dec):
 def main():
     torch.backends.cudnn.benchmark = True
     torch.set_num_threads(CPU_THREADS)
-    variants = [("Baseline (Lite-Mono)", "", False, lambda e: networks.DepthDecoder(e.num_ch_enc, range(3))),
+    base_dec = lambda e: networks.DepthDecoder(e.num_ch_enc, range(3))  # noqa: E731
+    sizes = "--sizes" in sys.argv
+    if sizes:
+        variants = [("Baseline (Lite-Mono)", "", False, base_dec, "lite-mono"),
+                    ("Lite-Mono-8M (paper's larger variant)", "model=lite-mono-8m", False, base_dec, "lite-mono-8m")]
+        return report(variants, "model_cost_sizes.md")
+    variants = [("Baseline (Lite-Mono)", "", False, base_dec),
                 ("A", "--hires_decoder", True, lambda e: networks.HiResDepthDecoder(e.num_ch_enc, range(3))),
                 ("A-lite", "--hires_decoder --hires_stem_ch 8 --hires_upsample subpixel", True,
                  lambda e: networks.HiResDepthDecoder(e.num_ch_enc, range(3), stem_ch=8, upsample_head="subpixel"))]
     for d, h in DPT:
         variants.append(("E: DPT dim {} head {}".format(d, h), "--dpt_decoder --dpt_dim {} --dpt_head_ch {}".format(d, h),
                          False, lambda e, d=d, h=h: networks.DPTDepthDecoder(e.num_ch_enc, range(3), dim=d, head_ch=h)))
+    report([v + ("lite-mono",) for v in variants], "model_cost.md")
+
+
+def report(variants, out_name):
     rows = []
-    for name, opts, stem, mk in variants:
-        m, p = macs_params(stem, mk)
-        g50, g90 = time_gpu(stem, mk)
-        g16, _ = time_gpu(stem, mk, bs=16)
-        c50 = time_cpu(stem, mk)
+    for name, opts, stem, mk, model in variants:
+        m, p = macs_params(stem, mk, model)
+        g50, g90 = time_gpu(stem, mk, model=model)
+        g16, _ = time_gpu(stem, mk, bs=16, model=model)
+        c50 = time_cpu(stem, mk, model)
         rows.append((name, opts, m, p, g50, g90, g16, c50))
         print(name, "done", flush=True)
     _, _, m0, p0, g0, _, b0, c0 = rows[0]
@@ -106,7 +120,7 @@ def main():
         md.append("| {} | {} | {:.3f}G | {:+.1f}% | {:,} | {:+.2f}% | {:.2f} / {:.2f} | {:+.0f}% | {:.2f} | {:+.0f}% | {:.1f} | {:+.0f}% |".format(
             name, "`{}`".format(opts) if opts else "(기본)", m / 1e9, 100 * (m / m0 - 1), p, 100 * (p / p0 - 1),
             g50, g90, 100 * (g50 / g0 - 1), g16, 100 * (g16 / b0 - 1), c50, 100 * (c50 / c0 - 1)))
-    path = os.path.join(ROOT, "outputs", "model_cost.md")
+    path = os.path.join(ROOT, "outputs", out_name)
     open(path, "w").write("\n".join(md) + "\n")
     print("\n".join(md))
 
