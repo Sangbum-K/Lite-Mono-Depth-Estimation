@@ -91,7 +91,7 @@ def draw_row(axs, T, i, key, objs, name, sub):
     axs[1].imshow(disp["base"], cmap="magma")
     axs[2].imshow(disp["dist"], cmap="magma")
     axs[1].set_title("Baseline  AbsRel {:.3f}".format(T.absrel["base"][i]), fontsize=8.5)
-    axs[2].set_title("BBD (제안)  AbsRel {:.3f}".format(T.absrel["dist"][i]), fontsize=8.5)
+    axs[2].set_title("BBD  AbsRel {:.3f}".format(T.absrel["dist"][i]), fontsize=8.5)
     gray = cv2.cvtColor(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
     axs[3].imshow(gray, alpha=0.5)
     xs, ys, d = pts

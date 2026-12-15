@@ -36,7 +36,7 @@ plt.rcParams.update({"font.family": ["Noto Sans CJK KR", "DejaVu Sans"], "font.s
                      "axes.spines.top": False, "axes.spines.right": False, "axes.unicode_minus": False})
 
 # categorical slots 1-3 of the dataviz reference palette; baseline is the neutral gray (it is the reference, not a series)
-C_DIST, C_SELF, C_SHUF, C_BASE = "#257de0", "#f47230", "#00b894", "#8a8a8a"
+C_DIST, C_SELF, C_SHUF, C_BASE, C_SELFT = "#257de0", "#f47230", "#00b894", "#8a8a8a", "#f2a600"
 INK, GRID = "#333333", "#e3e3e3"
 
 
@@ -63,7 +63,7 @@ def fig_method(rows=(17698, 20700, 11690)):
         t = torch.from_numpy(np.asarray(lab[k], dtype=np.float32))[None, None].clamp(min=0.01)
         teach.append(t[0, 0].numpy())
         bands.append(teacher_edge_band(t, 1.25, 4)[0, 0].numpy() > 0)
-    cols = ["입력 영상 (학습)", "DP2-S pseudo-label", "경계 띠 (BBD, distillation loss 적용)", "다른 영상의 띠 (위치 섞기 대조군)"]
+    cols = ["입력 영상 (학습)", "DP2-S pseudo-label", "경계 영역 (BBD, 증류 적용)", "다른 영상의 경계 영역 (위치 섞기)"]
     n = len(rows)
     fig, axs = plt.subplots(n, 4, figsize=(13, 1.12 * n + 0.35), squeeze=False, layout="constrained")
     for r in range(n):
@@ -83,17 +83,18 @@ def fig_method(rows=(17698, 20700, 11690)):
 # ---------------------------------------------------------------- fig 2: every 5-epoch pilot
 
 PILOTS = [  # name, group, AbsRel ep5, edge within 4px ep5, bleed ep5  (outputs/pilots_summary.md)
-    ("B", "self", 0.114, 19.7, 31.3), ("C", "self", 0.127, 20.5, 26.7), ("A-lite", "self", 0.116, 19.4, 32.9),
-    ("A", "self", 0.116, 20.0, 27.8), ("E", "self", 0.114, 19.1, 29.5),
+    ("Smooth 축소", "self", 0.114, 19.7, 31.3), ("Smooth 감쇠", "self", 0.127, 20.5, 26.7),
+    ("경량 Skip", "self", 0.116, 19.4, 32.9), ("1/2 Skip", "self", 0.116, 20.0, 27.8),
+    ("DPT 디코더", "self", 0.114, 19.1, 29.5),
     ("BBD (H+)", "dist", 0.109, 34.6, 19.6), ("영상 전체 (H+)", "dist", 0.109, 29.3, 21.6),
     ("위치 섞기 (H+)", "shuf", 0.107, 27.7, 22.3), ("BBD (S)", "dist", 0.108, 35.0, 18.0),
-    ("E + BBD (H+)", "dist", 0.108, 34.3, 21.3),
+    ("DPT + BBD (H+)", "dist", 0.108, 34.3, 21.3),
 ]
 LABEL_POS = {  # (panel, name): label offset in data units, alignment (keeps the labels apart)
-    ("bleed", "영상 전체 (H+)"): (0.0007, 0.45, "left"), ("bleed", "위치 섞기 (H+)"): (-0.0007, 0.0, "right"), ("bleed", "E + BBD (H+)"): (0.0007, -0.45, "left"),
+    ("bleed", "영상 전체 (H+)"): (0.0007, 0.45, "left"), ("bleed", "위치 섞기 (H+)"): (-0.0007, 0.0, "right"), ("bleed", "DPT + BBD (H+)"): (-0.0007, -0.45, "right"),
     ("within", "BBD (S)"): (-0.0007, 0.45, "right"), ("within", "BBD (H+)"): (0.0007, 0.0, "left"),
-    ("within", "E + BBD (H+)"): (-0.0007, -0.45, "right"),
-    ("within", "B"): (0.0007, 0.35, "left"), ("within", "E"): (0.0007, -0.35, "left"),
+    ("within", "DPT + BBD (H+)"): (-0.0007, -0.45, "right"),
+    ("within", "Smooth 축소"): (-0.0007, 0.35, "right"), ("within", "DPT 디코더"): (-0.0007, -0.35, "right"),
 }
 BASE_RANGE = {"absrel": (0.117, 0.122), "within": (19.3, 21.7), "bleed": (25.1, 28.7)}   # 2 runs x ep4/ep5
 
@@ -153,7 +154,7 @@ def fig_epochs():
          plt.Line2D([], [], color=C_SHUF, lw=2), plt.Line2D([], [], color=C_SELFT, lw=2),
          plt.Line2D([], [], color=INK, lw=1.5),
          plt.Line2D([], [], color=INK, lw=1.5, ls="--")]
-    fig.legend(h, ["Baseline", "BBD (제안)", "위치 섞기 대조군 (1회)", "자기 teacher 대조군 (1회)",
+    fig.legend(h, ["Baseline", "BBD", "위치 섞기 대조군 (1회)", "자기 teacher 대조군 (1회)",
                    "1회째 학습", "2회째 학습"],
                loc="outside lower center", ncol=6, fontsize=8, frameon=False)
     fig.savefig(os.path.join(OUT, "fig3_epochs.png"), dpi=DPI, bbox_inches="tight")
@@ -165,7 +166,7 @@ def fig_epochs():
 def test_rows(T, ids, name):
     n = len(ids)
     fig, axs = plt.subplots(n, 5, figsize=(16, 1.2 * n + 0.45), squeeze=False, layout="constrained")
-    names = ["입력 영상", "DP2-S (teacher)", "Baseline", "BBD (제안)"]
+    names = ["입력 영상", "DP2-S (teacher)", "Baseline", "BBD"]
     for r, i in enumerate(ids):
         gt = T.gts[i]
         h, w = gt.shape
@@ -183,7 +184,7 @@ def test_rows(T, ids, name):
         ed = np.abs(deps["dist"][mask] - gt[mask]) / gt[mask]
         axs[r, 4].imshow(cv2.cvtColor(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB), alpha=0.5)
         sc = axs[r, 4].scatter(xs, ys, c=ed - eb, s=0.6, cmap="coolwarm", vmin=-0.2, vmax=0.2, linewidths=0)
-        axs[r, 4].set_title("LiDAR 점 AbsRel 변화 (파랑 = BBD가 나음)", fontsize=8.5)
+        axs[r, 4].set_title("LiDAR 점 AbsRel 변화 (파랑 = 오차 감소)", fontsize=8.5)
         axs[r, 0].set_title("#{} (drive {})".format(i, T.drive[i]), fontsize=8.5)
         panel_label(axs[r, 0], "({})".format("abcdefgh"[r]))
     off(axs)
@@ -208,7 +209,7 @@ def fig_edges(T, picks):
     n = len(picks)
     fig, axs = plt.subplots(n, 5, figsize=(16, 1.75 * n + 0.5), squeeze=False, layout="constrained",
                             gridspec_kw={"width_ratios": [1, 1, 1, 1, 1.5]})
-    names = ["DP2-S (teacher)", "Baseline", "BBD (제안)"]
+    names = ["DP2-S (teacher)", "Baseline", "BBD"]
     for r, (i, row, xj_hint, tag) in enumerate(picks):
         key = min((k for k in sb if k[0] == i and k[1] == row), key=lambda k: abs(k[2] - xj_hint))
         xj = key[2]
@@ -253,14 +254,13 @@ def fig_edges(T, picks):
 
 # ---------------------------------------------------------------- fig 8: effect decomposition (E16 + controls)
 
-C_SELFT = "#f2a600"   # categorical slot 4: self-teacher control (E16)
 ABLATION = [  # label, colour key, values at ep4 and ep5 of every run: AbsRel, within 4px, bleed
     # sources: outputs/pilots_summary.md, experiments/EXPERIMENT_LOG.md E14-E16 (5-epoch pilots, Eigen test)
     ("Baseline\n(증류 없음, 2회)", "base", [0.117, 0.122], [19.3, 21.7], [25.1, 28.7]),
     ("자기 teacher 대조군\n(같은 loss, 새 지식 없음)", "selft", [0.112, 0.113], [25.0, 25.3], [29.5, 26.7]),
-    ("영상 전체 대조군 (H+)\n(DP2 지식, 띠 없음)", "dist", [0.109, 0.109], [26.2, 29.3], [20.8, 21.6]),
+    ("영상 전체 대조군 (H+)\n(DP2 지식, 영역 제한 없음)", "dist", [0.109, 0.109], [26.2, 29.3], [20.8, 21.6]),
     ("위치 섞기 대조군 (H+, 2회)\n(DP2 지식, 틀린 위치)", "shuf", [0.107, 0.114], [26.7, 30.5], [19.2, 22.6]),
-    ("BBD (H+, 2회)\n(DP2 지식, 실제 경계 띠)", "dist", [0.108, 0.113], [33.6, 34.6], [18.4, 19.6]),
+    ("BBD (H+, 2회)\n(DP2 지식, 실제 경계 영역)", "dist", [0.108, 0.113], [33.6, 34.6], [18.4, 19.6]),
     ("BBD (S)\n(최종 설정)", "dist", [0.109, 0.108], [34.6, 35.0], [19.1, 18.0]),
 ]
 

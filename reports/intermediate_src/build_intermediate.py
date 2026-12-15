@@ -10,9 +10,9 @@ import sys
 import zipfile
 from xml.sax.saxutils import escape
 
-from PIL import Image
+import struct
 
-REPO = "/home/user/sangbum/Lite-Mono-Depth-Estimation"
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.path.join(REPO, "reports/HW2_Proposal_Report.docx")
 OUT = os.path.join(REPO, "reports/HW2_Intermediate_Report_draft.docx")
 FIG = os.path.join(REPO, "reports/figures/intermediate")
@@ -51,12 +51,12 @@ AUTO = '<w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/>'
 
 
 def H1(t):
-    return para(AUTO + '<w:keepNext/><w:spacing w:before="200" w:after="80" w:line="240" w:lineRule="auto"/><w:outlineLvl w:val="0"/>',
+    return para(AUTO + '<w:spacing w:before="200" w:after="80" w:line="240" w:lineRule="auto"/><w:outlineLvl w:val="0"/>',
                 runs(t, size=None, bold=True))
 
 
 def H2(t):
-    return para(AUTO + '<w:keepNext/><w:spacing w:before="100" w:after="40" w:line="240" w:lineRule="auto"/><w:outlineLvl w:val="1"/>',
+    return para(AUTO + '<w:spacing w:before="100" w:after="40" w:line="240" w:lineRule="auto"/><w:outlineLvl w:val="1"/>',
                 runs(t, size=20, bold=True))
 
 
@@ -65,9 +65,9 @@ def P(t, indent=True):
     return para(AUTO + '<w:spacing w:after="60" w:line="240" w:lineRule="auto"/>' + ind + '<w:jc w:val="both"/>', runs(t))
 
 
-def CAP(t, before=60, after=40, keep_next=True):
-    kn = "<w:keepNext/>" if keep_next else ""
-    return para(AUTO + kn + '<w:spacing w:before="{}" w:after="{}" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/>'.format(before, after),
+def CAP(t, before=60, after=40):
+    # no keepNext anywhere: Word marks such paragraphs with a ▪
+    return para(AUTO + '<w:spacing w:before="{}" w:after="{}" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/>'.format(before, after),
                 runs(t, size=16))
 
 
@@ -129,12 +129,12 @@ IMAGES = []  # (rid, filename)
 
 
 def IMG(path, width_twips):
-    im = Image.open(path)
+    width, height = struct.unpack(">II", open(path, "rb").read(24)[16:24])  # PNG IHDR
     n = len(IMAGES) + 1
     rid, name = "rIdFig{}".format(n), "fig{}.png".format(n)
     IMAGES.append((rid, name, path))
     cx = int(width_twips * EMU_PER_TWIP)
-    cy = int(cx * im.height / im.width)
+    cy = int(cx * height / width)
     drawing = (
         '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">'
         '<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
@@ -146,7 +146,7 @@ def IMG(path, width_twips):
         '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
         '</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>'
     ).format(cx=cx, cy=cy, id=100 + n, n=n, name=name, rid=rid)
-    return para('<w:keepNext/><w:spacing w:before="120" w:after="0"/><w:jc w:val="center"/>',
+    return para('<w:spacing w:before="120" w:after="0"/><w:jc w:val="center"/>',
                 '<w:r><w:rPr>{}<w:noProof/></w:rPr>{}</w:r>'.format(FONT, drawing))
 
 
@@ -164,8 +164,11 @@ def parse_manuscript(path):
     """
     src = open(path, encoding="utf8").read()
     title2 = re.search(r"<!-- title2: (.+?) -->", src).group(1).strip()
-    abstract = re.search(r"<!-- abstract -->\s*(.+?)\s*<!-- /abstract -->", src, re.S).group(1).strip()
-    src = src[src.index("<!-- /abstract -->") + len("<!-- /abstract -->"):]
+    src = re.sub(r"<!-- title2: .+? -->\n?", "", src)  # was dropped by the abstract slice before; now may be first line
+    m = re.search(r"<!-- abstract -->\s*(.+?)\s*<!-- /abstract -->", src, re.S)
+    abstract = m.group(1).strip() if m else None  # optional: no block = no abstract on the cover
+    if m:
+        src = src[m.end():]
     lines = src.split("\n")
     parts, i, n = [], 0, len(lines)
     while i < n:
@@ -234,8 +237,12 @@ def main():
     assert "재현 및 개선 계획" in cover[6]
     cover[6] = cover[6].replace("재현 및 개선 계획", TITLE_LINE2)
     cover[6] = cover[6].replace("<w:lastRenderedPageBreak/>", "")
-    old_abs = re.search(r"<w:t>(본 프로젝트는.*?)</w:t>", cover[10]).group(1)
-    cover[10] = cover[10].replace(old_abs, escape(ABSTRACT))
+    if ABSTRACT:
+        old_abs = re.search(r"<w:t>(본 프로젝트는.*?)</w:t>", cover[10]).group(1)
+        cover[10] = cover[10].replace(old_abs, escape(ABSTRACT))
+    else:
+        assert "Abstract" in cover[9]
+        del cover[9:11]  # 'Abstract' heading + text; cover[11] keeps the section break
 
     final_sect = ('<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>'
                   '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="720" w:footer="567" w:gutter="0"/>'

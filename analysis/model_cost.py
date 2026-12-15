@@ -12,8 +12,6 @@ baseline, absolute numbers do not transfer to embedded hardware.
 Output: outputs/model_cost.md
 Usage: .venv/bin/python analysis/model_cost.py   (nothing else should run on the GPU)
        .venv/bin/python analysis/model_cost.py --sizes   (baseline vs the paper's larger Lite-Mono-8M encoder,
-       same decoder, measured in one run -> outputs/model_cost_sizes.md; used by the final report 7.5)
-       .venv/bin/python analysis/model_cost.py --sizes   (baseline vs the paper's larger Lite-Mono-8M encoder,
        same decoder; measured in one run -> outputs/model_cost_sizes.md; used by the final report 7.5)
 """
 import os
