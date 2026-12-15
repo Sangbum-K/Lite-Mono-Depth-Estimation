@@ -132,14 +132,14 @@ E30 = {  # outputs/final_e30_summary.md section 1: (AbsRel, within 4px, bleed) a
     ("BBD", 1): [(0.1071, 34.9, 20.7), (0.1011, 38.5, 18.4), (0.0988, 39.7, 18.7)],
     ("BBD", 2): [(0.1119, 34.8, 19.6), (0.0997, 38.0, 17.7), (0.0991, 38.6, 17.8)],
     ("위치 섞기", 1): [(0.1064, 28.8, 21.4), (0.1012, 32.1, 21.1), (0.0996, 34.2, 20.5)],
-    ("자기 teacher", 1): [(0.1135, 25.7, 27.6), (0.1084, 26.8, 25.9), (0.1066, 26.2, 27.3)],   # E16, added 12-08
+    ("자기 예측 대조군", 1): [(0.1135, 25.7, 27.6), (0.1084, 26.8, 25.9), (0.1066, 26.2, 27.3)],   # E16, added 12-08
 }
 
 
 def fig_epochs():
     eps = [5, 15, 30]
     fig, axs = plt.subplots(1, 3, figsize=(11, 3.1), layout="constrained")
-    col = {"Baseline": C_BASE, "BBD": C_DIST, "위치 섞기": C_SHUF, "자기 teacher": C_SELFT}
+    col = {"Baseline": C_BASE, "BBD": C_DIST, "위치 섞기": C_SHUF, "자기 예측 대조군": C_SELFT}
     titles = ["AbsRel ↓", "경계 위치 정확 (4px 이내, %) ↑", "배경 쪽 번짐 (4px 이상, %) ↓"]
     for j, ax in enumerate(axs):
         for (m, r), v in E30.items():
@@ -154,7 +154,7 @@ def fig_epochs():
          plt.Line2D([], [], color=C_SHUF, lw=2), plt.Line2D([], [], color=C_SELFT, lw=2),
          plt.Line2D([], [], color=INK, lw=1.5),
          plt.Line2D([], [], color=INK, lw=1.5, ls="--")]
-    fig.legend(h, ["Baseline", "BBD", "위치 섞기 대조군 (1회)", "자기 teacher 대조군 (1회)",
+    fig.legend(h, ["Baseline", "BBD", "위치 섞기 대조군 (1회)", "자기 예측 대조군 (1회)",
                    "1회째 학습", "2회째 학습"],
                loc="outside lower center", ncol=6, fontsize=8, frameon=False)
     fig.savefig(os.path.join(OUT, "fig3_epochs.png"), dpi=DPI, bbox_inches="tight")
@@ -257,7 +257,7 @@ def fig_edges(T, picks):
 ABLATION = [  # label, colour key, values at ep4 and ep5 of every run: AbsRel, within 4px, bleed
     # sources: outputs/pilots_summary.md, experiments/EXPERIMENT_LOG.md E14-E16 (5-epoch pilots, Eigen test)
     ("Baseline\n(증류 없음, 2회)", "base", [0.117, 0.122], [19.3, 21.7], [25.1, 28.7]),
-    ("자기 teacher 대조군\n(같은 loss, 새 지식 없음)", "selft", [0.112, 0.113], [25.0, 25.3], [29.5, 26.7]),
+    ("자기 예측 대조군\n(같은 loss, 새 지식 없음)", "selft", [0.112, 0.113], [25.0, 25.3], [29.5, 26.7]),
     ("영상 전체 대조군 (H+)\n(DP2 지식, 영역 제한 없음)", "dist", [0.109, 0.109], [26.2, 29.3], [20.8, 21.6]),
     ("위치 섞기 대조군 (H+, 2회)\n(DP2 지식, 틀린 위치)", "shuf", [0.107, 0.114], [26.7, 30.5], [19.2, 22.6]),
     ("BBD (H+, 2회)\n(DP2 지식, 실제 경계 영역)", "dist", [0.108, 0.113], [33.6, 34.6], [18.4, 19.6]),
