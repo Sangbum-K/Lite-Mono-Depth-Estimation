@@ -42,3 +42,5 @@ configs/paths.env
 
 # External reference repos (read-only, not part of this project)
 /third_party/
+submission/*
+!submission/*.zip
